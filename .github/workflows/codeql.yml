@@ -30,12 +30,12 @@ jobs:
 
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@v2.23.0
         with:
           egress-policy: audit
 
       - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
 
       # For Dependabot PRs: validate that only dependency files changed and skip full analysis.
       # This satisfies the required CodeQL-Build status check without running a full scan,
@@ -49,7 +49,7 @@ jobs:
           changed_files=$(gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files --paginate --jq '.[].filename')
           echo "Changed files:"
           echo "$changed_files"
-          non_dep=$(echo "$changed_files" | grep -v -E '^(package\.json|package-lock\.json|yarn\.lock|\.github/workflows/[^/]+\.ya?ml|\.github/dependabot\.yml)$' || true)
+          non_dep=$(echo "$changed_files" | grep -v -E '^(package\.json|package-lock\.json|yarn\.lock|\.github/workflows/[^/]+\.ya?ml|\.github/workflows/actions\.lock|\.github/dependabot\.yml)$' || true)
           if [ -n "$non_dep" ]; then
             echo "::error::Unexpected non-dependency files changed in Dependabot PR:"
             echo "$non_dep"
@@ -96,7 +96,7 @@ jobs:
       # Initializes the CodeQL tools for scanning.
       - name: Initialize CodeQL
         if: "!(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')"
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v3.29.5
+        uses: github/codeql-action/init@v4.39.5
         # Override language selection by uncommenting this and choosing your languages
         # with:
         #   languages: go, javascript, csharp, python, cpp, java, ruby
@@ -105,8 +105,8 @@ jobs:
       # If this step fails, then you should remove it and run the build manually (see below).
       - name: Autobuild
         if: "!(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')"
-        uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v3.29.5
+        uses: github/codeql-action/autobuild@v4.39.5
 
       - name: Perform CodeQL Analysis
         if: "!(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')"
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v3.29.5
+        uses: github/codeql-action/analyze@v4.39.5
