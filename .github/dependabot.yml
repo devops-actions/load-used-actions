@@ -7,6 +7,11 @@ updates:
     # Check the npm registry for updates weekly
     schedule:
       interval: weekly
+    ignore:
+      # ncc cannot load TypeScript 7 (it has no JavaScript compiler API), so `npm run build`
+      # fails with it. Remove this once ncc supports it.
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
 
   # Enable version updates for docker (if that works
   - package-ecosystem: 'docker'
