@@ -30,7 +30,7 @@ jobs:
 
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@v2.23.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
 
@@ -96,7 +96,7 @@ jobs:
       # Initializes the CodeQL tools for scanning.
       - name: Initialize CodeQL
         if: "!(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')"
-        uses: github/codeql-action/init@v4.39.5
+        uses: github/codeql-action/init@v4.39.7
         # Override language selection by uncommenting this and choosing your languages
         # with:
         #   languages: go, javascript, csharp, python, cpp, java, ruby
@@ -105,8 +105,8 @@ jobs:
       # If this step fails, then you should remove it and run the build manually (see below).
       - name: Autobuild
         if: "!(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')"
-        uses: github/codeql-action/autobuild@v4.39.5
+        uses: github/codeql-action/autobuild@v4.39.7
 
       - name: Perform CodeQL Analysis
         if: "!(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')"
-        uses: github/codeql-action/analyze@v4.39.5
+        uses: github/codeql-action/analyze@v4.39.7

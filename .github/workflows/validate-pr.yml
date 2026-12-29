@@ -16,13 +16,13 @@ jobs:
     name: Run unit tests
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@v2.23.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
 
       - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -38,7 +38,7 @@ jobs:
     name: Run action from branch
     steps:
       - name: Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@v2.23.0
+        uses: step-security/harden-runner@v2.24.1
         with:
           egress-policy: audit
 
