@@ -19,10 +19,6 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/secure-inputs.yml': []
-    '.github/workflows/semver-check.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'jessehouwing/actions-semver-checker@v2.1.1'
-        - 'step-security/harden-runner@v2.24.1'
     '.github/workflows/testing.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
@@ -53,11 +49,6 @@ dependencies:
         commit: 'sha1-536ab0cf61cdc964bbc218ac93b5274e7c297b2c'
         owner_id: 9919
         repo_id: 259445878
-    'jessehouwing/actions-semver-checker@v2.1.1':
-        ref: 'v2.1.1'
-        commit: 'sha1-550e3a35452defcedbdc51aca36487c3bfee0696'
-        owner_id: 4173387
-        repo_id: 684124547
     'step-security/harden-runner@v2.24.1':
         ref: 'v2.24.1'
         commit: 'sha1-2729a7c62761011636927c1fdd6ae297c79cf96c'
