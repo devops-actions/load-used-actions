@@ -121,6 +121,88 @@ export async function getFileInfo(
   }
 }
 
+/** Maximum number of git tree calls for one repository, only reached when its tree is truncated. */
+export const MAX_TREE_CALLS_PER_REPO = 50;
+
+/**
+ * Find all directories in a repository that contain an action.yml or action.yaml file.
+ * The repository root is returned as an empty string. Installed packages (node_modules) are skipped.
+ *
+ * This normally takes one call. GitHub truncates the tree of very large repositories; in that case
+ * the directories are loaded one by one, starting with .github, up to MAX_TREE_CALLS_PER_REPO calls.
+ */
+export async function findActionDirectories(
+  octokit: Octokit,
+  owner: string,
+  repo: string
+): Promise<string[]> {
+  const directories = new Set<string>();
+  const queue = [{ sha: 'HEAD', path: '' }];
+  let calls = 0;
+
+  const loadTree = async (sha: string, parent: string, recursive: boolean) => {
+    calls++;
+    const { data } = await octokit.git.getTree({
+      owner,
+      repo,
+      tree_sha: sha,
+      // the API sees every value of `recursive` as true, so leave it out when it is not wanted
+      ...(recursive ? { recursive: 'true' } : {}),
+    });
+    const entries = data.tree.map((entry) => ({
+      ...entry,
+      path: parent ? `${parent}/${entry.path}` : entry.path,
+    }));
+    for (const { type, path } of entries) {
+      const parts = path.split('/');
+      const fileName = parts.pop() ?? '';
+      if (
+        type === 'blob' &&
+        (fileName === 'action.yml' || fileName === 'action.yaml') &&
+        !parts.includes('node_modules')
+      ) {
+        directories.add(parts.join('/'));
+      }
+    }
+    return { entries, truncated: data.truncated };
+  };
+
+  try {
+    while (queue.length > 0) {
+      // Splitting up a truncated directory takes two calls
+      if (calls + 2 > MAX_TREE_CALLS_PER_REPO) {
+        console.warn(
+          `Repo [${owner}/${repo}] is too large to scan completely, some composite actions can be missing`
+        );
+        break;
+      }
+
+      const { sha, path } = queue.shift()!;
+      if (!(await loadTree(sha, path, true)).truncated) continue;
+
+      const { entries } = await loadTree(sha, path, false);
+      for (const entry of entries) {
+        if (entry.type !== 'tree' || entry.path.split('/').includes('node_modules')) continue;
+        const directory = { sha: entry.sha, path: entry.path };
+        if (entry.path === '.github') queue.unshift(directory);
+        else queue.push(directory);
+      }
+    }
+  } catch (error: unknown) {
+    const status = (error as { status?: number }).status;
+    // 404: no access or no content, 409: the repository is empty
+    if (calls === 1 && (status === 404 || status === 409)) return [];
+
+    console.warn(
+      `Error loading the file tree of repo [${owner}/${repo}], some composite actions can be missing: ${error}`
+    );
+    // Still check the root of the repository
+    directories.add('');
+  }
+
+  return [...directories];
+}
+
 /**
  * Download raw file content. Strips empty lines for YAML consistency.
  */

@@ -28941,7 +28941,9 @@ __nccwpck_require__.r(__webpack_exports__);
 // EXPORTS
 __nccwpck_require__.d(__webpack_exports__, {
   MAX_COMPOSITE_NESTING_DEPTH: () => (/* binding */ MAX_COMPOSITE_NESTING_DEPTH),
-  resolveCompositeActionsRecursively: () => (/* binding */ resolveCompositeActionsRecursively),
+  getAllUsedActionsFromRepo: () => (/* binding */ getAllUsedActionsFromRepo),
+  parseActionLink: () => (/* binding */ parseActionLink),
+  resolveCompositeActions: () => (/* binding */ resolveCompositeActions),
   run: () => (/* binding */ run)
 });
 
@@ -36218,6 +36220,76 @@ async function getFileInfo(octokit, owner, repo, path) {
         return null;
     }
 }
+/** Maximum number of git tree calls for one repository, only reached when its tree is truncated. */
+const MAX_TREE_CALLS_PER_REPO = 50;
+/**
+ * Find all directories in a repository that contain an action.yml or action.yaml file.
+ * The repository root is returned as an empty string. Installed packages (node_modules) are skipped.
+ *
+ * This normally takes one call. GitHub truncates the tree of very large repositories; in that case
+ * the directories are loaded one by one, starting with .github, up to MAX_TREE_CALLS_PER_REPO calls.
+ */
+async function findActionDirectories(octokit, owner, repo) {
+    const directories = new Set();
+    const queue = [{ sha: 'HEAD', path: '' }];
+    let calls = 0;
+    const loadTree = async (sha, parent, recursive) => {
+        calls++;
+        const { data } = await octokit.git.getTree({
+            owner,
+            repo,
+            tree_sha: sha,
+            // the API sees every value of `recursive` as true, so leave it out when it is not wanted
+            ...(recursive ? { recursive: 'true' } : {}),
+        });
+        const entries = data.tree.map((entry) => ({
+            ...entry,
+            path: parent ? `${parent}/${entry.path}` : entry.path,
+        }));
+        for (const { type, path } of entries) {
+            const parts = path.split('/');
+            const fileName = parts.pop() ?? '';
+            if (type === 'blob' &&
+                (fileName === 'action.yml' || fileName === 'action.yaml') &&
+                !parts.includes('node_modules')) {
+                directories.add(parts.join('/'));
+            }
+        }
+        return { entries, truncated: data.truncated };
+    };
+    try {
+        while (queue.length > 0) {
+            // Splitting up a truncated directory takes two calls
+            if (calls + 2 > MAX_TREE_CALLS_PER_REPO) {
+                console.warn(`Repo [${owner}/${repo}] is too large to scan completely, some composite actions can be missing`);
+                break;
+            }
+            const { sha, path } = queue.shift();
+            if (!(await loadTree(sha, path, true)).truncated)
+                continue;
+            const { entries } = await loadTree(sha, path, false);
+            for (const entry of entries) {
+                if (entry.type !== 'tree' || entry.path.split('/').includes('node_modules'))
+                    continue;
+                const directory = { sha: entry.sha, path: entry.path };
+                if (entry.path === '.github')
+                    queue.unshift(directory);
+                else
+                    queue.push(directory);
+            }
+        }
+    }
+    catch (error) {
+        const status = error.status;
+        // 404: no access or no content, 409: the repository is empty
+        if (calls === 1 && (status === 404 || status === 409))
+            return [];
+        console.warn(`Error loading the file tree of repo [${owner}/${repo}], some composite actions can be missing: ${error}`);
+        // Still check the root of the repository
+        directories.add('');
+    }
+    return [...directories];
+}
 /**
  * Download raw file content. Strips empty lines for YAML consistency.
  */
@@ -40206,56 +40278,91 @@ function summarizeActionsUsed(actions) {
 
 /** Maximum composite-action nesting depth (mirrors the GitHub Actions runner limit). */
 const MAX_COMPOSITE_NESTING_DEPTH = 9;
+/** Unique key for an action. GitHub ignores casing in owner and repo names, but not in paths. */
+function getLocationKey(location) {
+    return `${location.owner}/${location.repo}`.toLowerCase() + `/${location.path}`;
+}
 /**
- * Recursively resolve all actions used by a composite action at owner/repoName,
- * following nested composite action references up to MAX_COMPOSITE_NESTING_DEPTH levels deep.
- *
- * @param octokit   Authenticated Octokit instance
- * @param pat       Personal access token for raw-file downloads
- * @param owner     Repository owner (org or user)
- * @param repoName  Repository name
- * @param depth     Current recursion depth (0 = root call)
- * @param visited   Set of "owner/repo" strings already processed (cycle guard)
- * @returns All ActionReference objects found at this level and below
+ * Convert the link of a `uses` reference (owner/repo or owner/repo/path, without the ref)
+ * to a location. Returns null for local references (./path): those point into the repository
+ * that runs the workflow, and the actions in there are already found by scanning its files.
  */
-async function resolveCompositeActionsRecursively(octokit, pat, owner, repoName, depth, visited) {
-    const visitKey = `${owner}/${repoName}`;
-    if (visited.has(visitKey) || depth > MAX_COMPOSITE_NESTING_DEPTH)
-        return [];
-    visited.add(visitKey);
+function parseActionLink(actionLink) {
+    const [owner, repo, ...pathParts] = actionLink.split('/').filter((part) => part.length > 0);
+    if (!owner || !repo || [owner, repo, ...pathParts].some((part) => part === '.' || part === '..')) {
+        return null;
+    }
+    return { owner, repo, path: pathParts.join('/') };
+}
+async function loadActionFile(octokit, pat, location, cache) {
+    const key = getLocationKey(location);
+    const cached = cache.get(key);
+    if (cached !== undefined)
+        return cached;
+    let actionFile = null;
+    for (const fileName of ['action.yml', 'action.yaml']) {
+        const filePath = location.path ? `${location.path}/${fileName}` : fileName;
+        const fileInfo = await getFileInfo(octokit, location.owner, location.repo, filePath);
+        if (fileInfo && fileInfo.download_url) {
+            actionFile = { path: filePath, content: await getRawFile(fileInfo.download_url, pat) };
+            break; // action.yml found, skip action.yaml
+        }
+    }
+    cache.set(key, actionFile);
+    return actionFile;
+}
+/**
+ * Resolve all actions used by the given composite actions, following nested composite action
+ * references up to MAX_COMPOSITE_NESTING_DEPTH levels deep.
+ *
+ * The actions are handled level by level. That way every action is visited once, at its lowest
+ * possible depth, and an action that is both a starting point and a nested reference never
+ * loses its own nested actions to the depth limit.
+ *
+ * @param octokit  Authenticated Octokit instance
+ * @param pat      Personal access token for raw-file downloads
+ * @param start    Actions to start with (depth 0)
+ * @param cache    Action files that were already downloaded
+ * @returns All ActionReference objects found in these actions and below
+ */
+async function resolveCompositeActions(octokit, pat, start, cache = new Map()) {
     const allActions = [];
-    for (const actionFileName of ['action.yml', 'action.yaml']) {
-        try {
-            const fileInfo = await getFileInfo(octokit, owner, repoName, actionFileName);
-            if (fileInfo && fileInfo.download_url) {
-                console.log(`Found [${actionFileName}] in [${owner}/${repoName}], checking for composite action (depth=${depth})`);
-                const content = await getRawFile(fileInfo.download_url, pat);
-                if (content && content.length > 0) {
-                    const directActions = getActionsFromCompositeAction(content, actionFileName, `${owner}/${repoName}`);
-                    allActions.push(...directActions);
-                    // Recurse into any nested composite actions found in the steps
-                    for (const action of directActions) {
-                        if (action.type === 'action' && action.actionLink) {
-                            const parts = action.actionLink.split('/');
-                            if (parts.length >= 2) {
-                                const nestedOwner = parts[0];
-                                const nestedRepo = parts[1];
-                                const nestedActions = await resolveCompositeActionsRecursively(octokit, pat, nestedOwner, nestedRepo, depth + 1, visited);
-                                allActions.push(...nestedActions);
-                            }
-                        }
-                    }
+    const visited = new Set();
+    let currentLevel = start;
+    for (let depth = 0; depth <= MAX_COMPOSITE_NESTING_DEPTH && currentLevel.length > 0; depth++) {
+        const nextLevel = [];
+        for (const location of currentLevel) {
+            const key = getLocationKey(location);
+            if (visited.has(key))
+                continue;
+            visited.add(key);
+            const repo = `${location.owner}/${location.repo}`;
+            try {
+                const actionFile = await loadActionFile(octokit, pat, location, cache);
+                if (!actionFile || actionFile.content.length === 0)
+                    continue;
+                console.log(`Found [${actionFile.path}] in [${repo}], checking for composite action (depth=${depth})`);
+                const directActions = getActionsFromCompositeAction(actionFile.content, actionFile.path, repo);
+                allActions.push(...directActions);
+                for (const action of directActions) {
+                    const nested = action.type === 'action' ? parseActionLink(action.actionLink) : null;
+                    if (nested)
+                        nextLevel.push(nested);
                 }
-                break; // action.yml found — skip action.yaml
+            }
+            catch (error) {
+                console.warn(`Error handling the action in [${repo}/${location.path}]: ${error}`);
             }
         }
-        catch {
-            // File not found or error loading it — continue to next filename
-        }
+        currentLevel = nextLevel;
     }
     return allActions;
 }
-async function getAllUsedActionsFromRepo(repo, pat, octokit) {
+/** GitHub runs workflow files with the extension .yml as well as .yaml. */
+function isWorkflowFile(downloadUrl) {
+    return /\.ya?ml$/.test(downloadUrl.split('?')[0]);
+}
+async function getAllUsedActionsFromRepo(repo, pat, octokit, cache = new Map()) {
     const [owner, repoName] = repo.split('/');
     const actionsInRepo = [];
     // Get workflow files
@@ -40264,8 +40371,7 @@ async function getAllUsedActionsFromRepo(repo, pat, octokit) {
         console.log(`Found [${workflowFiles.length}] files in the workflows directory`);
         for (const workflowFile of workflowFiles) {
             try {
-                if (workflowFile.download_url &&
-                    workflowFile.download_url.split('?')[0].endsWith('.yml')) {
+                if (workflowFile.download_url && isWorkflowFile(workflowFile.download_url)) {
                     console.log(`Loading workflow file: [${workflowFile.name}]`);
                     const workflow = await getRawFile(workflowFile.download_url, pat);
                     const actions = getActionsFromWorkflow(workflow, workflowFile.name, repo);
@@ -40277,9 +40383,9 @@ async function getAllUsedActionsFromRepo(repo, pat, octokit) {
             }
         }
     }
-    // Check for composite action at repo root and resolve nested composite actions recursively
-    const visited = new Set();
-    const compositeActions = await resolveCompositeActionsRecursively(octokit, pat, owner, repoName, 0, visited);
+    // Find the composite actions in the repo (root and subfolders) and resolve nested composite actions
+    const actionDirectories = await findActionDirectories(octokit, owner, repoName);
+    const compositeActions = await resolveCompositeActions(octokit, pat, actionDirectories.map((directory) => ({ owner, repo: repoName, path: directory })), cache);
     actionsInRepo.push(...compositeActions);
     return actionsInRepo;
 }
@@ -40306,10 +40412,11 @@ async function run() {
         const repos = await findAllRepos(octokit, organization, includeArchived);
         // Get actions from all repos
         const allActions = [];
+        const actionFileCache = new Map();
         for (const repo of repos) {
             if (repo.full_name && repo.full_name.length > 0) {
                 console.log(`Loading actions from repo: [${repo.full_name}]`);
-                const actionsUsed = await getAllUsedActionsFromRepo(repo.full_name, pat, octokit);
+                const actionsUsed = await getAllUsedActionsFromRepo(repo.full_name, pat, octokit, actionFileCache);
                 allActions.push(...actionsUsed);
             }
         }
