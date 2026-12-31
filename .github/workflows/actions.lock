@@ -7,6 +7,7 @@ workflows:
     '.github/workflows/actions-dependencies.yml': []
     '.github/workflows/actions-example-checker.yml': []
     '.github/workflows/approve-dependabot-pr.yml': []
+    '.github/workflows/check-for-release.yml': []
     '.github/workflows/codeql.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.7'
