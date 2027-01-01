@@ -24,10 +24,3 @@ outputs:
 runs:
   using: 'node24'
   main: 'dist/index.js'
-  # Previous Docker-based config (kept for reference):
-  # using: 'docker'
-  # image: 'Dockerfile'
-  # args:
-  #   - '${{ inputs.organization }}'
-  #   - '${{ inputs.PAT }}'
-  #   - '${{ inputs.include-archived-repositories }}'

@@ -13,12 +13,6 @@ updates:
       - dependency-name: 'typescript'
         update-types: ['version-update:semver-major']
 
-  # Enable version updates for docker (if that works
-  - package-ecosystem: 'docker'
-    directory: '/'
-    schedule:
-      interval: monthly
-
   - package-ecosystem: github-actions
     directory: /
     schedule:
