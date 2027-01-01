@@ -36315,7 +36315,7 @@ async function getRawFile(url, pat) {
 }
 
 ;// ./node_modules/js-yaml/dist/js-yaml.mjs
-/*! js-yaml 5.6.1 https://github.com/nodeca/js-yaml @license MIT */
+/*! js-yaml 5.6.2 https://github.com/nodeca/js-yaml @license MIT */
 //#region src/tag.ts
 /**
 * Returned by a scalar resolver when the source does not match its tag.
@@ -37738,8 +37738,11 @@ function getDoubleQuotedValue(input, start, end) {
 			result += input.slice(captureStart, position);
 			position++;
 			const escaped = input.charCodeAt(position);
-			if (escaped === 10 || escaped === 13) position = skipFoldedBreaks(input, position, end).position;
-			else if (escaped < 256 && simpleEscapeCheck[escaped]) {
+			if (escaped === 10 || escaped === 13) {
+				const fold = skipFoldedBreaks(input, position, end);
+				result += "\n".repeat(fold.breaks - 1);
+				position = fold.position;
+			} else if (escaped < 256 && simpleEscapeCheck[escaped]) {
 				result += simpleEscapeMap[escaped];
 				position++;
 			} else {
@@ -38979,12 +38982,13 @@ function readDocument(state) {
 * @category Events
 */
 function parseEvents(input, options) {
-	const length = input.length;
+	const nullpos = input.indexOf("\0");
+	if (nullpos !== -1) YAMLException.throwAt(input, nullpos, "null byte is not allowed in input", options?.filename);
 	const state = {
 		...DEFAULT_PARSER_OPTIONS,
 		...options,
-		input: `${input}\0`,
-		length,
+		input: [input, "\0"].join(""),
+		length: input.length,
 		position: 0,
 		line: 0,
 		lineStart: 0,
@@ -38995,8 +38999,6 @@ function parseEvents(input, options) {
 		tagHandlers: Object.create(null),
 		events: []
 	};
-	const nullpos = input.indexOf("\0");
-	if (nullpos !== -1) YAMLException.throwAt(input, nullpos, "null byte is not allowed in input", state.filename);
 	while (state.position < state.length) {
 		skipByteOrderMark(state);
 		skipSeparationSpace(state, true);
